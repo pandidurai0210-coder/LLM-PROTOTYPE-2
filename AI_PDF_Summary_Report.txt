@@ -1,0 +1,15 @@
+AI PDF SUMMARIZATION REPORT
+=================================================================
+
+PDF Name: Full Stack Development Tasks & Instructions — CodeAlpha M1.pdf
+Total Pages: 3
+Total Chunks: 3
+LLM Model: google/flan-t5-base
+
+FINAL SUMMARY
+-----------------------------------------------------------------
+TASK 2: Social Media Platform Create a mini social media app. Features to implement:
+
+IMPORTANT KEY POINTS
+-----------------------------------------------------------------
+TASK 2: Social Media Platform Create a mini social media app. Features to implement:
