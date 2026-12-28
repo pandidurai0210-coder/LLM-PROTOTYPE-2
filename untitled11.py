@@ -19,7 +19,6 @@ print("AVAILABLE GROQ MODELS:\n")
 for model in models.data:
   print(model.id)
 
-!pip install -q groq pymupdf reportlab scikit-learn pandas
 
 import os
 import re
