@@ -1,0 +1,22 @@
+import streamlit as st
+from groq import Groq
+st.caption("Created by Pandi Durai")
+role = st.selectbox("Job role",["Python developer","Data Analyst","Full stack developer","Java developer","Machine learning engineer"])
+key = st.secrets["PRO"]
+client = Groq(api_key = key)
+prompt = "Generate 5 interview questions for the role of" + role
+
+difficulty = st.selectbox(
+    "Select Difficulty",
+    ["Beginner", "Intermediate", "Advanced"]
+)
+prompt = f"""
+Role: {role}
+Difficulty: {difficulty}
+
+Generate a response according to the selected role
+and difficulty level.
+"""
+import os
+
+client = Groq(api_key=os.getenv("GROQ_API_KEY"))
