@@ -1,22 +1,656 @@
+
+# ============================================================
+#              AI PDF SUMMARIZER
+#          STREAMLIT + HUGGING FACE LLM
+# ============================================================
+
 import streamlit as st
-from groq import Groq
-st.caption("Created by Pandi Durai")
-role = st.selectbox("Job role",["Python developer","Data Analyst","Full stack developer","Java developer","Machine learning engineer"])
-key = st.secrets["PRO"]
-client = Groq(api_key = key)
-prompt = "Generate 5 interview questions for the role of" + role
+import torch
+import fitz
+import html
+import io
+import re
 
-difficulty = st.selectbox(
-    "Select Difficulty",
-    ["Beginner", "Intermediate", "Advanced"]
+from transformers import (
+    AutoTokenizer,
+    AutoModelForSeq2SeqLM
 )
-prompt = f"""
-Role: {role}
-Difficulty: {difficulty}
 
-Generate a response according to the selected role
-and difficulty level.
-"""
-import os
+from reportlab.lib.pagesizes import A4
+from reportlab.platypus import (
+    SimpleDocTemplate,
+    Paragraph,
+    Spacer
+)
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 
-client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+
+# ============================================================
+# 1. PAGE CONFIGURATION
+# ============================================================
+
+st.set_page_config(
+    page_title="AI PDF Summarizer",
+    page_icon="📚",
+    layout="wide"
+)
+
+st.title("📚 AI PDF Summarizer")
+st.markdown(
+    "### Intelligent PDF Summarization using Large Language Models"
+)
+
+st.write(
+    "Upload your PDF document and generate an AI-powered "
+    "summary with important key points."
+)
+
+
+# ============================================================
+# 2. MODEL CONFIGURATION
+# ============================================================
+
+MODEL_NAME = "google/flan-t5-small"
+
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+
+
+# ============================================================
+# 3. LOAD LLM MODEL
+# ============================================================
+
+@st.cache_resource(show_spinner="Loading AI language model...")
+def load_model():
+
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
+
+    model = AutoModelForSeq2SeqLM.from_pretrained(
+        MODEL_NAME
+    )
+
+    model.to(DEVICE)
+    model.eval()
+
+    return tokenizer, model
+
+
+# ============================================================
+# 4. PDF TEXT EXTRACTION
+# ============================================================
+
+def extract_pdf_text(pdf_file):
+
+    pdf_bytes = pdf_file.getvalue()
+
+    document = fitz.open(
+        stream=pdf_bytes,
+        filetype="pdf"
+    )
+
+    extracted_text = []
+
+    for page_number, page in enumerate(
+        document,
+        start=1
+    ):
+
+        text = page.get_text("text")
+
+        if text.strip():
+
+            extracted_text.append(
+                f"Page {page_number}: {text}"
+            )
+
+    total_pages = len(document)
+
+    document.close()
+
+    full_text = "\n\n".join(extracted_text)
+
+    if not full_text.strip():
+
+        raise ValueError(
+            "No readable text found. This PDF may require OCR."
+        )
+
+    return full_text, total_pages
+
+
+# ============================================================
+# 5. TEXT CLEANING
+# ============================================================
+
+def clean_text(text):
+
+    text = re.sub(
+        r'\n{3,}',
+        '\n\n',
+        text
+    )
+
+    text = re.sub(
+        r'[ \t]+',
+        ' ',
+        text
+    )
+
+    return text.strip()
+
+
+# ============================================================
+# 6. TEXT CHUNKING
+# ============================================================
+
+def split_into_chunks(text, tokenizer, chunk_size=400):
+
+    tokens = tokenizer.encode(
+        text,
+        add_special_tokens=False
+    )
+
+    chunks = []
+
+    for i in range(0, len(tokens), chunk_size):
+
+        token_chunk = tokens[i:i + chunk_size]
+
+        chunk_text = tokenizer.decode(
+            token_chunk,
+            skip_special_tokens=True
+        )
+
+        if chunk_text.strip():
+            chunks.append(chunk_text)
+
+    return chunks
+
+
+# ============================================================
+# 7. LLM TEXT GENERATION
+# ============================================================
+
+def generate_text(
+    prompt,
+    tokenizer,
+    model,
+    max_new_tokens=150
+):
+
+    inputs = tokenizer(
+        prompt,
+        return_tensors="pt",
+        truncation=True,
+        max_length=512
+    ).to(DEVICE)
+
+    with torch.inference_mode():
+
+        outputs = model.generate(
+            **inputs,
+            max_new_tokens=max_new_tokens,
+            num_beams=2,
+            no_repeat_ngram_size=3,
+            early_stopping=True
+        )
+
+    result = tokenizer.decode(
+        outputs[0],
+        skip_special_tokens=True
+    )
+
+    return result
+
+
+# ============================================================
+# 8. SUMMARIZE TEXT
+# ============================================================
+
+def summarize_chunk(
+    text,
+    tokenizer,
+    model
+):
+
+    prompt = (
+        "Summarize the following document section. "
+        "Include important facts, main ideas and conclusions. "
+        "Do not add unsupported information:\n\n"
+        + text
+    )
+
+    return generate_text(
+        prompt,
+        tokenizer,
+        model,
+        max_new_tokens=120
+    )
+
+
+# ============================================================
+# 9. COMPLETE PDF SUMMARIZATION
+# ============================================================
+
+def summarize_pdf(
+    text,
+    tokenizer,
+    model,
+    progress_bar,
+    status_text
+):
+
+    chunks = split_into_chunks(
+        text,
+        tokenizer,
+        chunk_size=400
+    )
+
+    summaries = []
+
+    total_chunks = len(chunks)
+
+    for index, chunk in enumerate(chunks):
+
+        status_text.write(
+            f"Summarizing section {index + 1} of {total_chunks}..."
+        )
+
+        summary = summarize_chunk(
+            chunk,
+            tokenizer,
+            model
+        )
+
+        summaries.append(summary)
+
+        progress_bar.progress(
+            (index + 1) / (total_chunks + 1)
+        )
+
+    combined = "\n".join(summaries)
+
+    # Hierarchical reduction for long documents
+    while len(
+        tokenizer.encode(
+            combined,
+            add_special_tokens=False
+        )
+    ) > 400:
+
+        smaller_chunks = split_into_chunks(
+            combined,
+            tokenizer,
+            chunk_size=400
+        )
+
+        reduced = []
+
+        for chunk in smaller_chunks:
+
+            reduced.append(
+                summarize_chunk(
+                    chunk,
+                    tokenizer,
+                    model
+                )
+            )
+
+        if len(reduced) >= len(smaller_chunks):
+            break
+
+        combined = "\n".join(reduced)
+
+    status_text.write("Generating final summary...")
+
+    final_summary = generate_text(
+        "Create a comprehensive final summary of this document. "
+        "Include its main subject, important facts, ideas, "
+        "and conclusions. Do not invent information:\n\n"
+        + combined,
+        tokenizer,
+        model,
+        max_new_tokens=200
+    )
+
+    progress_bar.progress(1.0)
+
+    return final_summary, len(chunks)
+
+
+# ============================================================
+# 10. KEY POINT EXTRACTION
+# ============================================================
+
+def extract_key_points(
+    summary,
+    tokenizer,
+    model
+):
+
+    prompt = (
+        "Extract the 8 most important key points "
+        "from this document summary. "
+        "Write them as a numbered list. "
+        "Do not invent facts:\n\n"
+        + summary
+    )
+
+    return generate_text(
+        prompt,
+        tokenizer,
+        model,
+        max_new_tokens=180
+    )
+
+
+# ============================================================
+# 11. PDF REPORT GENERATION
+# ============================================================
+
+def create_pdf_report(
+    filename,
+    pages,
+    chunks,
+    summary,
+    key_points
+):
+
+    buffer = io.BytesIO()
+
+    document = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        rightMargin=45,
+        leftMargin=45,
+        topMargin=45,
+        bottomMargin=45
+    )
+
+    styles = getSampleStyleSheet()
+
+    body_style = ParagraphStyle(
+        "BodyCustom",
+        parent=styles["BodyText"],
+        fontSize=10,
+        leading=15,
+        spaceAfter=10
+    )
+
+    story = []
+
+    story.append(
+        Paragraph(
+            "AI PDF SUMMARIZATION REPORT",
+            styles["Title"]
+        )
+    )
+
+    story.append(Spacer(1, 20))
+
+    story.append(
+        Paragraph(
+            f"<b>Document:</b> {html.escape(filename)}",
+            body_style
+        )
+    )
+
+    story.append(
+        Paragraph(
+            f"<b>Total Pages:</b> {pages}",
+            body_style
+        )
+    )
+
+    story.append(
+        Paragraph(
+            f"<b>Total Chunks:</b> {chunks}",
+            body_style
+        )
+    )
+
+    story.append(Spacer(1, 20))
+
+    story.append(
+        Paragraph(
+            "FINAL SUMMARY",
+            styles["Heading2"]
+        )
+    )
+
+    safe_summary = html.escape(summary).replace(
+        "\n", "<br/>"
+    )
+
+    story.append(
+        Paragraph(
+            safe_summary,
+            body_style
+        )
+    )
+
+    story.append(Spacer(1, 20))
+
+    story.append(
+        Paragraph(
+            "IMPORTANT KEY POINTS",
+            styles["Heading2"]
+        )
+    )
+
+    safe_points = html.escape(key_points).replace(
+        "\n", "<br/>"
+    )
+
+    story.append(
+        Paragraph(
+            safe_points,
+            body_style
+        )
+    )
+
+    document.build(story)
+
+    buffer.seek(0)
+
+    return buffer.getvalue()
+
+
+# ============================================================
+# 12. STREAMLIT SIDEBAR
+# ============================================================
+
+with st.sidebar:
+
+    st.header("⚙️ Model Information")
+
+    st.write("**LLM:** FLAN-T5 Small")
+
+    st.write("**Provider:** Hugging Face")
+
+    st.write("**Device:**", DEVICE.upper())
+
+    st.write("**PDF Engine:** PyMuPDF")
+
+    st.divider()
+
+    st.info(
+        "Upload a text-based PDF to generate "
+        "an automatic summary."
+    )
+
+
+# ============================================================
+# 13. PDF UPLOAD
+# ============================================================
+
+uploaded_file = st.file_uploader(
+    "📂 Upload your PDF document",
+    type=["pdf"]
+)
+
+
+if uploaded_file is not None:
+
+    st.success(
+        f"Uploaded: {uploaded_file.name}"
+    )
+
+    if st.button(
+        "🚀 Generate AI Summary",
+        type="primary",
+        use_container_width=True
+    ):
+
+        try:
+
+            tokenizer, model = load_model()
+
+            with st.spinner(
+                "Extracting PDF content..."
+            ):
+
+                pdf_text, total_pages = extract_pdf_text(
+                    uploaded_file
+                )
+
+                pdf_text = clean_text(pdf_text)
+
+            st.success("PDF text extracted successfully!")
+
+            col1, col2, col3 = st.columns(3)
+
+            col1.metric(
+                "Total Pages",
+                total_pages
+            )
+
+            col2.metric(
+                "Total Characters",
+                f"{len(pdf_text):,}"
+            )
+
+            with st.expander(
+                "View extracted PDF text"
+            ):
+
+                st.text_area(
+                    "Extracted Content",
+                    pdf_text,
+                    height=250
+                )
+
+            progress = st.progress(0)
+
+            status = st.empty()
+
+            with st.spinner(
+                "AI is summarizing your PDF..."
+            ):
+
+                final_summary, total_chunks = summarize_pdf(
+                    pdf_text,
+                    tokenizer,
+                    model,
+                    progress,
+                    status
+                )
+
+            key_points = extract_key_points(
+                final_summary,
+                tokenizer,
+                model
+            )
+
+            status.success(
+                "Summarization completed successfully!"
+            )
+
+            col3.metric(
+                "Text Chunks",
+                total_chunks
+            )
+
+            st.divider()
+
+            st.subheader("📄 Final AI Summary")
+
+            st.write(final_summary)
+
+            st.divider()
+
+            st.subheader("🔑 Important Key Points")
+
+            st.write(key_points)
+
+            # Generate PDF report
+
+            pdf_report = create_pdf_report(
+                uploaded_file.name,
+                total_pages,
+                total_chunks,
+                final_summary,
+                key_points
+            )
+
+            # Generate TXT report
+
+            txt_report = (
+                "AI PDF SUMMARIZATION REPORT\n"
+                + "=" * 50
+                + "\n\n"
+                + "FINAL SUMMARY\n\n"
+                + final_summary
+                + "\n\nIMPORTANT KEY POINTS\n\n"
+                + key_points
+            )
+
+            st.divider()
+
+            st.subheader("📥 Download Reports")
+
+            col1, col2 = st.columns(2)
+
+            with col1:
+
+                st.download_button(
+                    "📄 Download PDF Report",
+                    data=pdf_report,
+                    file_name="AI_Summary_Report.pdf",
+                    mime="application/pdf",
+                    use_container_width=True
+                )
+
+            with col2:
+
+                st.download_button(
+                    "📝 Download TXT Report",
+                    data=txt_report,
+                    file_name="AI_Summary_Report.txt",
+                    mime="text/plain",
+                    use_container_width=True
+                )
+
+        except Exception as error:
+
+            st.error(
+                f"An error occurred: {str(error)}"
+            )
+
+
+# ============================================================
+# 14. FOOTER
+# ============================================================
+
+st.divider()
+
+st.markdown(
+    """
+    <div style="text-align:center">
+        <h4>📚 AI PDF Summarizer</h4>
+        <p>Powered by Streamlit, PyTorch and Hugging Face</p>
+        <p>Large Language Model Based Document Summarization</p>
+    </div>
+    """,
+    unsafe_allow_html=True
+)
+
