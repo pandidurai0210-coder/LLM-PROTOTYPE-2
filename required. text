@@ -1,2 +1,6 @@
+groq
+pymupdf
+reportlab
+scikit-learn
+pandas
 streamlit
-groq api
