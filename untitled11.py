@@ -13,6 +13,10 @@ from google.colab import userdata
 mykey = userdata.get('PRO')
 client = Groq(api_key=mykey)
 print("Groq API connected successfully")
+import streamlit as st
+import os
+import fitz
+from groq import Groq
 
 models = client.models.list()
 print("AVAILABLE GROQ MODELS:\n")
