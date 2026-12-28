@@ -7,7 +7,6 @@ Original file is located at
     https://colab.research.google.com/drive/1hzIByrE1T_9L0vFa67s7kSPdoghXIG9f
 """
 
-!pip install -q groq
 
 from groq import Groq
 from google.colab import userdata
